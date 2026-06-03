@@ -1,58 +1,73 @@
 package org.example.session17;
 
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
-import io.jsonwebtoken.security.Keys;
-import java.security.Key;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import org.example.session17.JwtTokenProvider;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.filter.OncePerRequestFilter;
 
-public class MovieTicketJwtExample {
+import java.io.IOException;
 
-    public static void main(String[] args) {
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
-        //Tạo Secret Key
-        Key key = Keys.secretKeyFor(SignatureAlgorithm.HS256);
+    @Autowired
+    private JwtTokenProvider tokenProvider;
 
-        //Định nghĩa claims
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("userId", 123L);
-        claims.put("roles", "USER");
+    @Autowired
+    private UserDetailsService userDetailsService;
 
-        //Thiết lập thời gian
-        Date now = new Date();
-        Date expiration = new Date(now.getTime() + 3600 * 1000); // 1 giờ
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+                                    HttpServletResponse response,
+                                    FilterChain filterChain) throws ServletException, IOException {
 
-        //Tạo JWT
-        String jwtToken = Jwts.builder()
-                .setClaims(claims)
-                .setSubject("user@movieticket.com")
-                .setIssuedAt(now)
-                .setExpiration(expiration)
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
-
-        System.out.println("Generated JWT: " + jwtToken);
-
-        // SỬA LỖI
         try {
-            // Parse và verify JWT bằng cùng 1 key
-            Claims body = Jwts.parser()
-                    .setSigningKey(key)          // Dùng cùng key khi tạo
-                    .build()
-                    .parseClaimsJws(jwtToken)
-                    .getBody();
+            // Bước 1: Lấy JWT từ Header
+            String jwt = getJwtFromRequest(request);
 
-            System.out.println("\nJWT is valid and verified!");
+            if (StringUtils.hasText(jwt)) {
+                // Bước 2: Lấy username từ token
+                String username = tokenProvider.getUsernameFromJWT(jwt);
 
-            System.out.println("Subject: " + body.getSubject());
-            System.out.println("User ID: " + body.get("userId"));
-            System.out.println("Roles: " + body.get("roles"));
+                if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                    // Bước 3: Tải UserDetails
+                    UserDetails userDetails = userDetailsService.loadUserByUsername(username);
 
-        } catch (Exception e) {
-            System.err.println("Invalid JWT: " + e.getMessage());
+                    // Bước 4: Validate token với UserDetails
+                    if (tokenProvider.validateToken(jwt, userDetails)) {
+                        // Bước 5: Thiết lập Authentication vào SecurityContext
+                        UsernamePasswordAuthenticationToken authentication =
+                                new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
+
+                        authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            logger.error("Could not set user authentication in security context", ex);
         }
+
+        // Tiếp tục chuỗi filter
+        filterChain.doFilter(request, response);
+    }
+
+    private String getJwtFromRequest(HttpServletRequest request) {
+        String bearerToken = request.getHeader("Authorization");
+        if (StringUtils.hasText(bearerToken) && bearerToken.startsWith("Bearer ")) {
+            return bearerToken.substring(7);
+        }
+        return null;
     }
 }
